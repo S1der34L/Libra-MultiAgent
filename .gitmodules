@@ -1,0 +1,3 @@
+[submodule "vendor/codex-plugin-antigravity"]
+	path = vendor/codex-plugin-antigravity
+	url = https://github.com/wbw16/codex-plugin-antigravity.git

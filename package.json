@@ -1,0 +1,22 @@
+{
+  "name": "libra",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "type": "module",
+  "description": "Host-independent collaboration for coding agents",
+  "engines": { "node": ">=22.18.0" },
+  "scripts": {
+    "doctor": "node packages/cli/index.ts doctor",
+    "demo": "node packages/cli/index.ts demo",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "test:upstream": "node --test vendor/codex-plugin-antigravity/tests/*.test.mjs"
+  },
+  "dependencies": {
+    "ajv": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.3"
+  }
+}
