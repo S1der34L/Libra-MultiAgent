@@ -2,7 +2,9 @@
 
 Libra 让 Codex 和 Antigravity 在同一项工作中分工。用户只在发起会话沟通，负责人组织工作、核查同伴的意见和交付物，最后向原会话交付。
 
-[0.3 设计](docs/libra-design.md)把评审和派工分开。影响产品范围、架构或研究结论的初稿在定稿前主动评审一次。安排执行时，只有边界清楚、可单独验收、符合授权且值得拆分的工作才委派。改字、拼写等小任务直接完成。
+**当前可用版本为 0.3。** 日常 Codex 和 Antigravity 会话只提供答疑与评审。托管模式可以委派生成隔离文件，受托端不能自行编辑工程或运行测试。下文说明这个版本的接入方式。
+
+[0.4 计划](docs/libra-design.md)以同等授权下直接调用 `agy` 和 `codex` 的能力为基准。原会话派工、模型与推理强度选择、真实工程开发和后台回传仍待实现与验收。
 
 | 入口 | 可以做什么 | 权限边界 |
 | --- | --- | --- |
@@ -31,7 +33,7 @@ npm run demo
 
 ## 设置团队
 
-把已确认的配置保存在宿主控制的文件里，通过 `--team <文件>` 显式传入。Libra 不从项目文件自动发现授权。可从[公开评测配置](examples/evaluation-team.json)开始，或按项目需要填写。
+把已确认的配置保存在宿主控制的文件里，通过 `--team <文件>` 显式传入。Libra 不从项目文件自动发现授权。按实际授权填写。
 
 ```json
 {
@@ -87,7 +89,7 @@ tool_timeout_sec = 150
 }
 ```
 
-`ask` 和 `review` 都只接受 `message`，身份、权限、预算和来源由宿主绑定。答复端不注册任何协作工具。MCP 的 `_meta` 返回同伴、任务与派发标识、结果状态、耗时、执行端报告的模型和用量。只注册工具的对照组可传 `--tools-only`，不加载团队指令。
+`ask` 和 `review` 都只接受 `message`，身份、权限、预算和来源由宿主绑定。答复端不注册任何协作工具。MCP 的 `_meta` 返回同伴、任务与派发标识、结果状态、耗时、执行端报告的模型和用量。如需只注册工具，可传 `--tools-only`，不加载团队指令。
 
 ### 由 Libra 托管一次完整任务
 
@@ -141,22 +143,13 @@ npm run team -- --from antigravity --project album --session build-01 --team exa
 
 ## 验证与限制
 
-```sh
-npm run test:hosts
-npm run evaluate -- --execute --from codex --team examples/evaluation-team.json
-npm run evaluate -- --execute --from antigravity --team examples/evaluation-team.json
-npm run evaluate -- --score --batch <评测编号>
-```
-
-- `test:hosts` 在隔离的临时配置中连接回环模拟模型，使用两个真实 CLI 验证指令加载、双向单次派发、受限读写、反向提问、并发项目隔离、回传和断连恢复。它不判断模型会否主动发起协作。
-- **`evaluate --execute` 会使用已配置的模型和额度。** 同一组预标注的六个公开任务各运行两次，分别只注册工具和加载常驻指令。两端对照时更换 `--from` 再运行一次。`--score` 只在本机重算，便于核验建议后查看变化。实际调用与零调用任务均进入统计，测试、点名调用与重复投递不计入主动发起。指标需要结合逐项结果判断。
-- 评测标准错误流包含任务标识和最终答复，标准输出为 JSON。按 `projectId` 和 `sessionId` 查日志，回报已核实的建议与验收结果。`finished` 只统计负责人返回答复，`collaboration` 分列实际评审、接单、完成和负责人验收。`cost` 对缺失数据保留 `null`，另列已知值与缺失数。仅凭评审回执不能判定初稿是否完整、意见是否正确或最终答复是否采纳。参见[本地模型实测](docs/validation-0.3.md)。
+- 0.3 的 `test:hosts` 用真实 CLI 和预设回复检查通信流程。它不能证明同伴能独立开发。旧版 [评测记录](docs/validation-0.3.md)仅供追溯，0.4 不使用替代模型或批量评测。
 - 实测环境为 Windows、Node.js 24.15.0、Codex CLI 0.177.4 和 Antigravity CLI 1.5.31。Codex 和 Antigravity 的子进程应分别配置干净的用户目录与模型授权。Codex 线程仍含[额外指令](https://developers.openai.com/codex/guides/agents-md)时拒绝发出问题。Antigravity 检查已知的[全局规则](https://antigravity.google/docs/rules/)，并在空目录执行 `git init` 限制父目录规则发现。托管模式还要求没有额外的全局 MCP、钩子和插件。保留原宿主配置，单独为 Libra 进程指定 `CODEX_HOME` 和 `HOME`，Windows 同时设置 `USERPROFILE`。
 - 执行端按[Codex 逐工具审批设置](https://developers.openai.com/codex/config-reference/)和 [Antigravity 权限规则](https://antigravity.google/docs/permissions/)只授权本次角色的 Libra 工具。实际可用性受 CLI 版本及组织策略影响。只读工具和隔离交付都不授予操作系统级沙箱保证。
 
 ## 代码与上游
 
-[协议](packages/protocol/index.ts) · [只读核心](packages/core/ask.ts) · [团队设置](packages/cli/team.ts) · [MCP](packages/cli/mcp.ts) · [托管会话](packages/cli/run.ts) · [任务和恢复](packages/cli/tasks.ts) · [协作日志](packages/cli/receipts.ts) · [对照评测](packages/cli/evaluate.ts) · [双向验证](tests/hosts.integration.ts)
+[协议](packages/protocol/index.ts) · [只读核心](packages/core/ask.ts) · [团队设置](packages/cli/team.ts) · [MCP](packages/cli/mcp.ts) · [托管会话](packages/cli/run.ts) · [任务和恢复](packages/cli/tasks.ts) · [协作日志](packages/cli/receipts.ts) · [双向验证](tests/hosts.integration.ts)
 
 [原插件](https://github.com/wbw16/codex-plugin-antigravity) 以 Git 子模块固定在 `4cbe306`。新工程直接导入已存在的模块，保留上游 [LICENSE](vendor/codex-plugin-antigravity/LICENSE) 与 [NOTICE](vendor/codex-plugin-antigravity/NOTICE)。当前不要求旁边另有一份插件工程。升级子模块时先跑适配器测试与上游兼容测试。
 
@@ -169,7 +162,7 @@ TEST_CODEX_CLI=1 node --test vendor/codex-plugin-antigravity/tests/app-server.te
 
 ## 设计与历史资料
 
-- [当前设计 0.3](docs/libra-design.md) 包含主动评审与委派规则、协作日志、行为验收和实施顺序。
+- [当前设计 0.4](docs/libra-design.md) 说明如何从日常会话委派真实开发任务，以及实施顺序和停止条件。
 - [旧版设计 0.1](docs/libra-design-0.1.md) 保留三轮评审协议和实验附录。[初版 PDF](docs/libra-design-0.1.pdf) 保留迁移前的路径，复现实验以旧版 Markdown 附录为准。
 - [三份调研的决策摘要](docs/libra-research-review.md) 记录旧版设计的研究依据。
 - [原文核查与书目对照](docs/libra-reference-audit.md) 包含 30 项重点核查与 153 项书目。
