@@ -2,8 +2,16 @@ import { collectInitial } from "../core/index.ts";
 import { binaryAvailable } from "../../vendor/codex-plugin-antigravity/scripts/lib/process.mjs";
 
 const mode = process.argv[2];
-if (mode === "doctor") {
-  const available = { codex: binaryAvailable("codex"), agy: binaryAvailable("agy") };
+if (mode === "ask" || mode === "mcp") {
+  try {
+    const { runAskHost } = await import("./ask.ts");
+    await runAskHost(mode, process.argv.slice(3));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  }
+} else if (mode === "doctor") {
+  const available = { codex: binaryAvailable("codex"), agy: binaryAvailable("agy", ["--version"], { shell: false }) };
   console.log(JSON.stringify(available, null, 2));
   if (!available.codex.available || !available.agy.available) process.exitCode = 1;
 } else if (mode === "demo") {
@@ -26,6 +34,6 @@ if (mode === "doctor") {
   if (result.status !== "collected") process.exitCode = 1;
   else console.log("两份初判均已收齐。两人一致仍需查证。参见设计文档第 6 节的反例。");
 } else {
-  console.error("Usage: node packages/cli/index.ts <doctor|demo>");
+  console.error("Usage: node packages/cli/index.ts <doctor|demo|ask|mcp>");
   process.exitCode = 2;
 }

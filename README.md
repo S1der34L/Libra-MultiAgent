@@ -13,9 +13,7 @@ Libra 让两个 Agent 在各自的工具里独立工作，需要时可以直接�
 
 ## 当前进度
 
-**两个工具尚未实现。** 目前可运行环境检查和离线演示。已有双人初判收集、结构校验，以及通过本地模拟服务测试的 Codex 和 Antigravity 执行端适配器。
-
-下一步先做双向 `ask`，让两个宿主都能发起一次只读求助并在原会话收到答复。验证权限、后台回传与任务恢复后再开放 `delegate`。
+**只读 `ask` 已有命令行和本地 MCP 入口。** 发起方保留任务，只向同伴派发一次。工具原样返回答复，不执行答复里的命令。两个真实 CLI 已通过本地模拟模型的双向回环测试。真实账号、工具和历史隔离仍需验证，当前只使用公开测试材料。后台回传与任务恢复通过验收后再开放 `delegate`。
 
 ## 开始
 
@@ -26,27 +24,90 @@ git submodule update --init --recursive
 npm ci
 npm run typecheck
 npm test
+npm run ask -- --from codex --offline "等待超时就能重发吗？"
+npm run ask -- --from antigravity --offline "等待超时就能重发吗？"
 npm run demo
 ```
 
-演示保留了[旧版的等待超时案例](docs/libra-design-0.1.md)。两份模拟初判都认为任务已经终止，实测中原任务却在稍后完成。演示只运行初判收集，演示与单元测试均不访问模型服务。已安装两个 CLI 时，可运行 `npm run doctor` 检查可执行文件和版本。它不会检查模型额度或登录状态。
+`--offline` 返回一条标明同伴的固定示例答复，用来检查方向。`demo` 保留了[旧版的等待超时案例](docs/libra-design-0.1.md)，只运行双人初判收集。默认测试和演示均不访问在线模型。`npm run doctor` 检查两个 CLI 的版本，不检查登录状态或额度。
+
+### 只问另一位
+
+`--from` 指定发起端。去掉 `--offline` 会调用另一端已配置的模型，可能产生费用。`--model` 可以指定同伴模型。使用真实执行端前，请确认对应的 `agy` 或 `codex` 命令已安装并配置好。调用 Antigravity 时还需要 Git。
+
+```sh
+npm run ask -- --from codex "相册只查完全相同的文件，哈希相同时还要比较文件内容吗？"
+```
+
+普通提问只发问题。选中材料后可用 `node packages/cli/index.ts ask --from antigravity --stdin` 从标准输入读取一个 JSON 对象。每份片段都要指定来源、版本和获准接收的成员，Libra 不会按来源路径自行读文件。
+
+```json
+{
+  "message": "扫描主要慢在哪里？",
+  "constraints": ["只读样例文件"],
+  "excerpts": [
+    { "source": "scan.log:7", "version": "r1", "text": "read=42ms hash=5ms", "shareWith": "codex" }
+  ]
+}
+```
+
+### 接入原会话
+
+两个宿主都直接运行 Node，标准输出只传 MCP 消息。将下面的绝对路径换成本机的 Libra 入口，合并到各自的配置中。示例保留 `--offline`，先验证工具是否可见和答复能否回到原会话。工具参数只有 `message`。
+
+[Codex 的 `config.toml`](https://developers.openai.com/codex/mcp) 中添加以下条目。
+
+```toml
+[mcp_servers.libra]
+command = "node"
+args = ["/absolute/path/Libra-MultiAgent/packages/cli/index.ts", "mcp", "--from", "codex", "--offline"]
+tool_timeout_sec = 150
+```
+
+[Antigravity 的 MCP 配置](https://antigravity.google/docs/mcp/?tab=cli) 可放在工作区的 `.agents/mcp_config.json`。
+
+```json
+{
+  "mcpServers": {
+    "libra": {
+      "command": "node",
+      "args": ["/absolute/path/Libra-MultiAgent/packages/cli/index.ts", "mcp", "--from", "antigravity", "--offline"],
+      "tools": { "ask": { "eager": true } },
+      "timeoutSeconds": 150
+    }
+  }
+}
+```
+
+### 等待、预算与重连
+
+- 默认每个会话最多派发 32 次，单次等待 120 秒。问题与所选材料组成的 JSON 最多 16,384 个 UTF-8 字节。启动参数 `--max-dispatches`、`--timeout-ms`、`--max-bytes` 可分别调整。超限直接提示，不截断材料。MCP 返回的 `_meta` 包含同伴、状态、耗时和已知总 token 数，未知用量为 `null`。
+- 实测 Codex 通过 MCP 元数据提供 `threadId` 和 `callId`，Antigravity 提供 `antigravity.google/conversation_id` 和 `progressToken`。普通 stdio 客户端默认按连接与 JSON-RPC 请求编号区分。可信宿主可用 `--project` 指定项目，缺少原生会话标识时可用 `--session` 绑定会话，命令行还可传 `--request`。不要为不同会话写死同一个编号。
+- 同一进程内重复请求共用原结果。具有稳定会话标识时，`.libra/requests.sqlite` 仅保存去重和计数用的哈希。重启后能拦截重复派发，无法恢复答复正文。缺少稳定标识时无法跨进程去重。宿主可用 `LIBRA_HOME` 指定状态目录。
+- **超时、取消或断连不证明同伴已停止。** 无法确认时返回状态未知，不自动重发。跨连接去重需要宿主沿用同一请求标识，尤其不能假设进度令牌在重连后不变。缺少材料也只答复一次。由发起端核实，必要时向用户询问，再决定是否用新标识发起请求。
 
 ## 接入边界
 
 | 位置 | 责任 |
 | --- | --- |
 | [协议](packages/protocol/index.ts) | 统一宿主请求、公开材料与 Worker 接口 |
-| [核心](packages/core/index.ts) | 各发一份独立输入，等待两人交齐，使用 Ajv 校验。缺席或结构错误时只返回失败席位 |
-| [CLI](packages/cli/index.ts) | 首个宿主，提供 doctor 和 demo |
-| [Codex](adapters/codex/index.ts) | 调用上游 runAppServerTurn，使用只读临时会话和结构化输出 |
-| [Antigravity](adapters/antigravity/index.ts) | 调用 [agy 的非交互模式](https://antigravity.google/docs/cli/headless/)，从 structured_output 读取结果 |
+| [求助核心](packages/core/ask.ts) | 检查成员、材料授权和预算，直达同伴，处理重复、超时和取消 |
+| [双人初判](packages/core/index.ts) | 保留 `collectInitial` 和 Ajv 结构校验，供离线演示使用 |
+| [CLI](packages/cli/index.ts) 和 [MCP](packages/cli/mcp.ts) | 绑定宿主身份并将答复送回原调用 |
+| [Codex](adapters/codex/index.ts) | 单独的 App Server 连接、只读临时线程和定向中断 |
+| [Antigravity](adapters/antigravity/index.ts) | 使用 [agy 的非交互模式](https://antigravity.google/docs/cli/headless/)，通过标准输入发送单条消息，提取最终答复 |
 | [上游子模块](vendor/codex-plugin-antigravity) | 原插件、App Server 通信、Broker、审查 Schema 和模拟服务 |
 
-宿主负责发起请求并接收结果，适配器负责调用指定的执行端。两者分开，同一套核心就能支持不同的入口和模型。现有的 `collectInitial` 会等待双方提交。日常求助将单独调用同伴，直接返回文本。
+Libra 给答疑端分配独立的临时工作目录，不复用对话。全局指令可能在工具权限检查之前进入模型上下文。建议单独为 Libra 的子进程配置干净的用户目录和模型授权，保留原宿主的设置。
 
-核心只接收由宿主控制的可信 Schema。运行时为双方提供独立的材料副本。当前屏障只控制通过 Libra 传递的消息。不同目录、只读参数和计划模式都不能单独保证文件、工具和历史记录隔离。Antigravity 的任务文本通过进程参数传入。在验证隔离前，仅用可公开的测试材料。
+- Codex 关闭工作区和已配置的 MCP 工具。若线程仍报告加载了额外指令，Libra 在发送问题前拒绝。可给答疑端指定不含[全局指令](https://developers.openai.com/codex/guides/agents-md)的 `CODEX_HOME`。
+- Antigravity 使用严格权限和显式拒绝规则。Libra 检查 `~/.gemini` 下已知的[全局规则](https://antigravity.google/docs/rules/)路径，发现规则文件或规则清单时拒绝启动。临时仓库通过 `git init` 建立，限制[父目录规则发现](https://antigravity.google/docs/customization-discovery/)。可为 Libra 进程设置独立的 `HOME`，在 Windows 上同时设置 `USERPROFILE`。
+
+执行端仍可能加载自身配置、保存日志或会话。这些限制不能证明操作系统级隔离。旧版评审仍通过进程参数向 agy 传入文本。
 
 ## 复用与测试
+
+当 `git`、`codex` 和 `agy` 都在 PATH 中，运行 `npm run test:hosts`。这项[双向集成测试](tests/hosts.integration.ts)给两个 CLI 建立临时配置，使用回环地址上的模拟 Responses 和 Gemini 服务。它检查每个方向的派发次数和原会话回传，验证全局指令被拦截，并让 Antigravity 尝试读取一份未共享的合成日志，确认请求遭到拒绝。本次验证使用 Windows、Node.js 24.15.0、Codex CLI 0.177.4 和 Antigravity CLI 1.5.30。它不验证在线模型的判断、真实额度或完整沙箱隔离。
 
 [原插件](https://github.com/wbw16/codex-plugin-antigravity) 以 Git 子模块固定在 `4cbe306`。新工程直接导入已存在的模块，保留上游 [LICENSE](vendor/codex-plugin-antigravity/LICENSE) 与 [NOTICE](vendor/codex-plugin-antigravity/NOTICE)。当前不要求旁边另有一份插件工程。升级子模块时先跑适配器测试与上游兼容测试。
 

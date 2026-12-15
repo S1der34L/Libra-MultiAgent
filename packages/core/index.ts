@@ -1,6 +1,8 @@
 import { Ajv2020 } from "ajv/dist/2020.js";
 import type { ReviewRequest } from "../protocol/index.ts";
 
+export { createAsk } from "./ask.ts";
+
 // Return neither submission until both are available and valid.
 // This barrier controls message visibility, not OS filesystem permissions.
 export async function collectInitial({ host, assignment, workers }: ReviewRequest) {
