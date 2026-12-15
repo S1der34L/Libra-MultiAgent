@@ -11,6 +11,13 @@ test("direct user restrictions narrow the managed task before the owner receives
   assert.equal(taskMode("auto", "改版，禁止协作。"), "solo");
   assert.equal(taskMode("auto", "评审首版", ["请独立完成"]), "solo");
   assert.equal(taskMode("auto", "本次只评审，不要写代码。"), "review-only");
+  assert.equal(taskMode("auto", "请只评审这份方案。"), "review-only");
+  assert.equal(taskMode("auto", "请你只评审这份方案。"), "review-only");
+  assert.equal(taskMode("auto", "代码可由你独立完成，接口已定。"), "auto");
+  assert.equal(taskMode("auto", "请只评审这份方案，不要写代码。"), "review-only");
+  assert.equal(taskMode("auto", "本次请仅做评审。"), "review-only");
+  assert.equal(taskMode("auto", "请不要协作。"), "solo");
+  assert.equal(taskMode("auto", "请先别改代码。"), "advice-only");
   assert.equal(taskMode("auto", "设计新产品，先不要写代码。"), "advice-only");
   assert.equal(taskMode("auto", "核对报告", ["禁止修改任何文件"]), "advice-only");
   assert.equal(restrictMode("advice-only", "auto"), "advice-only");

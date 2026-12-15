@@ -41,7 +41,7 @@ export async function runTeam(ctx: RunOptions) {
   const context = <T extends AskRequest>(call: T): T => ({
     ...call, constraints: request?.constraints, excerpts: toPeer,
   });
-  const ordinary = createSession(host, [member(state, lead, false), member(state, peer, false, host.peerModel)], journal);
+  const ordinary = createSession(host, [member(state, lead, false), member(state, peer, false)], journal);
   const jobs = new Set<Promise<void>>();
   const completed: string[] = [];
   const questions: Question[] = [];
@@ -63,7 +63,8 @@ export async function runTeam(ctx: RunOptions) {
 
   async function execute(job: Job, respond: (result: AskResult | Accepted) => void) {
     const workerHost: AskHost = {
-      ...host, memberId: peer, lead, role: "worker", taskId: job.call.taskId, peerModel: team[lead].model,
+      ...host, memberId: peer, lead, role: "worker", taskId: job.call.taskId,
+      peerModel: team[lead].model, peerEffort: team[lead].effort,
       source: host.source === "test" ? "test" : "followup", shareSources: [],
     };
     const owner: Peer = { id: lead, answer: (data, wait) => questionFor(job, data, wait) };
@@ -81,7 +82,7 @@ export async function runTeam(ctx: RunOptions) {
         respond(receipt);
       },
     });
-    const outcome = await dispatch(worker, job.prompt, "delegate", timeout, signal);
+    const outcome = await dispatch(worker, job.prompt, "delegate", timeout, signal, job.call.selection);
     if (!accepted) {
       const result = outcome.status === "answered"
         ? { elapsedMs: outcome.elapsedMs, model: outcome.model, totalTokens: outcome.totalTokens,

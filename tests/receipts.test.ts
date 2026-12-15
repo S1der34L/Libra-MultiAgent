@@ -4,10 +4,43 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { activity, receipts, report } from "../packages/cli/receipts.ts";
+import { activity, database, receipts, report } from "../packages/cli/receipts.ts";
+import { dispatchInfo } from "../packages/core/ask.ts";
 import { createAsk, createSession } from "../packages/core/index.ts";
 import type { AskHost, Peer } from "../packages/protocol/index.ts";
 import { workspace } from "./fixtures.ts";
+
+test("0.3 journal upgrade preserves receipts and stores model choices without command output or prompts", t => {
+  const dir = workspace(t);
+  const host: AskHost = { projectId: "p", sessionId: "s", memberId: "codex", role: "owner", peerModel: "member" };
+  const journal = receipts(dir, host);
+  const prior = dispatchInfo(host, "antigravity", "review", "r1");
+  assert.equal(journal.reserve(prior, 2, "private input"), "new");
+  database(dir, db => db.exec("ALTER TABLE activity DROP COLUMN selection"));
+  const preserved = journal.reserve(prior, 2, "private input");
+  assert.deepEqual(preserved, { dispatchId: prior.dispatchId, taskId: prior.taskId });
+  const call = dispatchInfo(host, "antigravity", "delegate", "r2", { effort: "detailed" });
+  assert.equal(journal.reserve(call, 2, "private task"), "new");
+  call.selection.launched = { model: "member-detailed" };
+  journal.finish(call, {
+    status: "unknown", reason: "timeout", model: null, elapsedMs: 100, totalTokens: null, selection: call.selection,
+    development: {
+      mode: "synchronous", files: ["changed"], diff: "changes.diff", existingChanges: [], denied: [], verification: "unverified",
+      commands: [{ command: "private command", output: "private result", exitCode: null, status: "unverified" }],
+    },
+  });
+  assert.deepEqual(journal.reserve({ ...call, requestId: "retry" }, 2, "private task"),
+    { dispatchId: call.dispatchId, taskId: call.taskId });
+  const rows = activity(dir, "p", "s");
+  assert.equal(rows[0].selection, null);
+  assert.deepEqual(rows[1].selection, {
+    requested: { model: "member", effort: "detailed" }, launched: { model: "member-detailed" },
+    confirmed: { model: null, effort: null },
+  });
+  assert.equal(rows[1].status, "unknown");
+  assert.equal(rows[1].artifact, `tasks/${call.dispatchId}/changes.diff`);
+  assert.doesNotMatch(JSON.stringify(rows), /private/);
+});
 
 test("reconnecting preserves the dispatch budget and duplicate receipts without retaining any content", async t => {
   const dir = workspace(t);

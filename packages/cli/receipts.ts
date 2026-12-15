@@ -20,7 +20,8 @@ export function database<T>(dir: string, use: (db: DatabaseSync) => T): T {
   const db = new DatabaseSync(join(dir, "requests.sqlite"), { timeout: 2000 });
   try {
     // Keep the 0.2 receipts. Old requests must never become dispatchable after an upgrade.
-    db.exec(`CREATE TABLE IF NOT EXISTS dispatched (
+    db.exec(`BEGIN IMMEDIATE;
+    CREATE TABLE IF NOT EXISTS dispatched (
       scope TEXT, request TEXT, PRIMARY KEY(scope, request)
     ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS activity (
@@ -31,12 +32,16 @@ export function database<T>(dir: string, use: (db: DatabaseSync) => T): T {
       verification TEXT DEFAULT 'unverified', acceptance TEXT DEFAULT 'pending',
       adoption TEXT DEFAULT 'unknown', impact TEXT, artifact TEXT, input TEXT, output TEXT,
       parentId TEXT, previousId TEXT, originId TEXT, delivery TEXT, pid INTEGER, grantHash TEXT,
-      verifiedSuggestions INTEGER, effectiveSuggestions INTEGER
+      verifiedSuggestions INTEGER, effectiveSuggestions INTEGER, selection TEXT
     );
     CREATE INDEX IF NOT EXISTS by_request ON activity(scope,request);
     CREATE INDEX IF NOT EXISTS by_session ON activity(projectId,sessionId,taskId);
     CREATE UNIQUE INDEX IF NOT EXISTS one_active_worker ON activity(scope, taskId)
       WHERE tool='delegate' AND status='accepted';`);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('activity') WHERE name='selection'").get()) {
+      db.exec("ALTER TABLE activity ADD COLUMN selection TEXT");
+    }
+    db.exec("COMMIT");
     return use(db);
   } finally {
     db.close();
@@ -49,6 +54,7 @@ export function scopeOf({ projectId, sessionId, memberId }: AskHost) {
 
 // Raw adapter errors can echo prompts, arguments, paths and credentials. Keep those out of the log.
 function failure(reason: string) {
+  if (/not signed in|sign in|authentication failed/i.test(reason)) return "authentication required";
   if (/超时|timeout|timed out/i.test(reason)) return "timeout";
   if (/取消|cancel|abort/i.test(reason)) return "cancelled";
   if (/connection|断连|closed|disconnect/i.test(reason)) return "disconnected";
@@ -64,11 +70,12 @@ export function receipts(dir: string, host: AskHost, logBodies = false): Journal
     const now = new Date().toISOString();
     db.prepare(`INSERT INTO activity (
       dispatchId,scope,request,projectId,sessionId,taskId,sender,peerId,tool,source,version,
-      requestedModel,startedAt,completedAt,status,reason,input
-    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      requestedModel,startedAt,completedAt,status,reason,input,selection
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       call.dispatchId, scope, fingerprint(call.requestId), host.projectId, host.sessionId, call.taskId,
-      call.sender, call.peerId, call.tool, call.source, call.version, call.requestedModel ?? null,
+      call.sender, call.peerId, call.tool, call.source, call.version, call.selection.requested.model ?? null,
       now, state === "rejected" ? now : null, state, reason, logBodies && body ? body : null,
+      JSON.stringify(call.selection),
     );
   }
 
@@ -92,7 +99,7 @@ export function receipts(dir: string, host: AskHost, logBodies = false): Journal
           const same = db.prepare(`SELECT dispatchId,taskId FROM activity
             WHERE scope=? AND tool=? AND version=? AND requestedModel IS ? AND status!='rejected'
             AND previousId IS NULL AND (tool='delegate' OR taskId=?) LIMIT 1`)
-            .get(scope, call.tool, call.version, call.requestedModel ?? null, call.taskId);
+            .get(scope, call.tool, call.version, call.selection.requested.model ?? null, call.taskId);
           if (same) return { dispatchId: String(same.dispatchId), taskId: String(same.taskId) };
         }
         const used = db.prepare("SELECT count(*) AS n FROM dispatched WHERE scope=?").get(scope)!;
@@ -114,12 +121,14 @@ export function receipts(dir: string, host: AskHost, logBodies = false): Journal
         db.exec("BEGIN IMMEDIATE");
         const { changes } = db.prepare(`UPDATE activity SET status=?,reason=?,completedAt=?,waitMs=?,
           executionMs=?,totalTokens=?,model=?,output=?,input=CASE WHEN ?='rejected' THEN NULL ELSE input END,
-          delivery=NULL
+          delivery=NULL, selection=coalesce(?,selection), artifact=coalesce(?,artifact), verification=coalesce(?,verification)
           WHERE scope=? AND dispatchId=? AND status='dispatched'`)
           .run(outcome.status, answered ? null : failure(outcome.reason), new Date().toISOString(),
             outcome.elapsedMs, ["unknown", "rejected"].includes(outcome.status) ? null : outcome.elapsedMs,
             outcome.totalTokens, outcome.model, logBodies && answered ? outcome.text : null,
-            outcome.status, scope, call.dispatchId);
+            outcome.status, outcome.selection ? JSON.stringify(outcome.selection) : null,
+            outcome.development?.diff ? `tasks/${call.dispatchId}/changes.diff` : null,
+            outcome.development?.verification ?? null, scope, call.dispatchId);
         if (changes && outcome.status === "rejected") {
           db.prepare("DELETE FROM dispatched WHERE scope=? AND request=?").run(scope, fingerprint(call.requestId));
         }
@@ -138,8 +147,10 @@ export function activity(dir: string, projectId: string, sessionId?: string, tas
   return database(dir, db => db.prepare(`SELECT dispatchId,projectId,sessionId,taskId,sender,peerId,
     tool,source,version,requestedModel,model,startedAt,acceptedAt,completedAt,status,reason,waitMs,
     executionMs,totalTokens,verification,acceptance,adoption,impact,artifact,input,output,
-    parentId,previousId,originId,delivery,verifiedSuggestions,effectiveSuggestions
-    FROM activity WHERE ${where} ORDER BY rowid`).all(...args));
+    parentId,previousId,originId,delivery,verifiedSuggestions,effectiveSuggestions,selection
+    FROM activity WHERE ${where} ORDER BY rowid`).all(...args).map(row => Object.assign(row, {
+      selection: row.selection ? JSON.parse(String(row.selection)) : null,
+    })));
 }
 
 export function report(dir: string, host: AskHost, id: string, data: unknown) {

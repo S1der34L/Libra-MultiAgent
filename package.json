@@ -1,6 +1,6 @@
 {
   "name": "libra",
-  "version": "0.3.0",
+  "version": "0.4.0-dev.1",
   "private": true,
   "type": "module",
   "description": "Host-independent collaboration for coding agents",
@@ -10,6 +10,8 @@
     "demo": "node packages/cli/index.ts demo",
     "ask": "node packages/cli/index.ts ask",
     "review": "node packages/cli/index.ts review",
+    "models": "node packages/cli/index.ts models",
+    "delegate": "node packages/cli/index.ts delegate",
     "team": "node packages/cli/index.ts run",
     "instructions": "node packages/cli/index.ts instructions",
     "log": "node packages/cli/index.ts log",

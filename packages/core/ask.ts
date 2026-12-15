@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   NotDispatched, UnknownPeerState, type AskHost, type AskRequest, type AskResult, type Dispatch,
-  type Journal, type Outcome, type Peer, type Tool,
+  modelTrace, selectModel, type Journal, type ModelChoice, type ModelTrace, type Outcome, type Peer, type Tool,
 } from "../protocol/index.ts";
 
 const responsibilities = {
@@ -57,17 +57,22 @@ export function fingerprint(data: string) {
   return createHash("sha256").update(data).digest("hex");
 }
 
-export function dispatchInfo(host: AskHost, peerId: string, tool: Tool, requestId: string): Dispatch {
+export function dispatchInfo(host: AskHost, peerId: string, tool: Tool, requestId: string, override: ModelChoice = {}): Dispatch {
+  const choice = selectModel({ model: host.peerModel, effort: host.peerEffort }, override);
   return {
     dispatchId: randomUUID(), taskId: host.taskId ?? host.sessionId, tool, peerId,
     sender: host.memberId, requestId, version: "", source: host.source ?? "unknown",
-    requestedModel: host.peerModel,
+    selection: modelTrace(choice),
   };
 }
 
 export async function dispatch(
   peer: Peer, prompt: string, tool: Tool, timeoutMs: number, cancel?: AbortSignal,
+  selection?: ModelTrace,
 ): Promise<Outcome> {
+  if (cancel?.aborted) {
+    return { status: "rejected", reason: "Cancelled before dispatch", elapsedMs: 0, model: null, totalTokens: null, selection };
+  }
   const started = performance.now();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort("等待超时"), timeoutMs);
@@ -79,16 +84,16 @@ export async function dispatch(
     const interrupted = new Promise<never>((_, reject) => {
       signal.addEventListener("abort", () => reject(new UnknownPeerState(signal.reason)), { once: true });
     });
-    const answer = await Promise.race([peer.answer(prompt, signal, tool), interrupted]);
+    const answer = await Promise.race([peer.answer(prompt, signal, tool, selection), interrupted]);
     required(answer.text, "peer answer");
     return {
-      status: "answered", text: answer.text, model: answer.model ?? null,
+      status: "answered", text: answer.text, model: answer.model ?? selection?.confirmed.model ?? null, selection,
       elapsedMs: elapsed(), totalTokens: answer.totalTokens ?? null,
     };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    const metrics = { elapsedMs: elapsed(), totalTokens: null, model: null };
-    if (error instanceof NotDispatched || (error as NodeJS.ErrnoException)?.code === "ENOENT") {
+    const metrics = { elapsedMs: elapsed(), totalTokens: null, model: selection?.confirmed.model ?? null, selection };
+    if (error instanceof NotDispatched || (!selection?.launched && (error as NodeJS.ErrnoException)?.code === "ENOENT")) {
       return { ...metrics, status: "rejected", reason: `未派发 ${tool}。 ${reason}` };
     }
     if (error instanceof UnknownPeerState || signal.aborted) {
@@ -121,14 +126,16 @@ export function createSession(host: AskHost, members: readonly [Peer, Peer], jou
   const peer = members[0].id === memberId ? members[1] : members[0];
   const calls = new Map<string, { digest: string; result: Promise<AskResult> }>();
   async function consult(tool: "ask" | "review", request: AskRequest, signal?: AbortSignal): Promise<AskResult> {
-    const call = dispatchInfo(host, peer.id, tool, request.requestId);
+    const call = dispatchInfo(host, peer.id, tool, request.requestId, request);
+    const { selection } = call;
     let data: string;
     try {
       if (!maxDispatches) throw new Error("Dispatch budget exhausted");
       if (!toolsFor(host).includes(tool)) throw new Error(`Cannot forward ${tool} with this role or task policy`);
       const id = required(request.requestId, "request ID");
       data = payload(request, peer.id, host);
-      call.version = fingerprint(tool + "\n" + data);
+      const choiceKey = Object.keys(selection.requested).length ? "\n" + JSON.stringify(selection.requested) : "";
+      call.version = fingerprint(tool + "\n" + data + choiceKey);
       const previous = calls.get(id);
       if (previous) {
         if (previous.digest !== call.version) throw new Error("Request ID already used for different input");
@@ -153,9 +160,8 @@ export function createSession(host: AskHost, members: readonly [Peer, Peer], jou
     }
 
     const result = Promise.resolve().then(async () => {
-      const outcome: Outcome = signal?.aborted
-        ? { status: "rejected", reason: "Cancelled before dispatch", elapsedMs: 0, model: null, totalTokens: null }
-        : await dispatch(peer, host.role === "worker" ? data : `${responsibilities[tool]}\n${boundary}\n${data}`, tool, timeoutMs, signal);
+      const prompt = host.role === "worker" ? data : `${responsibilities[tool]}\n${boundary}\n${data}`;
+      const outcome = await dispatch(peer, prompt, tool, timeoutMs, signal, selection);
       journal?.finish(call, outcome);
       return { dispatchId: call.dispatchId, taskId: call.taskId, peerId: peer.id, ...outcome };
     });

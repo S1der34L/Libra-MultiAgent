@@ -22,7 +22,49 @@ export type Tool = "ask" | "review" | "delegate";
 export type Origin = "explicit" | "proactive" | "followup" | "test" | "unknown";
 export type Mode = "auto" | "solo" | "review-only" | "advice-only";
 
+export type ModelChoice = { model?: string; effort?: string };
+export type ModelTrace = {
+  requested: ModelChoice;
+  launched: ModelChoice | null;
+  confirmed: { model: string | null; effort: string | null };
+};
+
+// A model override starts from that model's own defaults, never the previous tier.
+export function selectModel(defaults: ModelChoice, override: ModelChoice): ModelChoice {
+  const model = override.model ?? defaults.model;
+  const effort = override.effort ?? (override.model === undefined ? defaults.effort : undefined);
+  return { ...(model && { model }), ...(effort && { effort }) };
+}
+
+export function modelTrace(requested: ModelChoice): ModelTrace {
+  return { requested, launched: null, confirmed: { model: null, effort: null } };
+}
+
 export type Reply = { text: string; totalTokens?: number; model?: string };
+
+export interface CommandResult {
+  command: string;
+  status: "succeeded" | "failed" | "unverified";
+  exitCode: number | null;
+  output?: string;
+  error?: string;
+}
+
+export interface Execution {
+  commands: CommandResult[];
+  denied: string[];
+  onStart: () => void;
+}
+
+export interface Development {
+  mode: "synchronous";
+  files: string[];
+  existingChanges: string[];
+  diff: string | null;
+  commands: CommandResult[];
+  denied: string[];
+  verification: "unverified" | "not-run";
+}
 
 // The two native clients report cumulative usage for a conversation. Reverse questions
 // need the cost of just their own turn, without charging the owner's earlier work again.
@@ -42,7 +84,7 @@ export interface Channel {
 
 export interface Peer {
   readonly id: string;
-  answer(prompt: string, signal: AbortSignal, tool?: Tool): Promise<Reply>;
+  answer(prompt: string, signal: AbortSignal, tool?: Tool, selection?: ModelTrace): Promise<Reply>;
 }
 
 // Host identity and capabilities never come from model-supplied tool arguments.
@@ -60,9 +102,10 @@ export interface AskHost {
   maxBytes?: number;
   shareSources?: readonly string[];
   peerModel?: string;
+  peerEffort?: string;
 }
 
-export interface AskRequest {
+export interface AskRequest extends ModelChoice {
   requestId: string;
   message: string;
   constraints?: readonly string[];
@@ -91,10 +134,12 @@ export interface Dispatch {
   requestId: string;
   version: string;
   source: Origin;
-  requestedModel?: string;
+  selection: ModelTrace;
 }
 
 export type Outcome = {
+  selection?: ModelTrace;
+  development?: Development;
   elapsedMs: number;
   totalTokens: number | null;
   model: string | null;

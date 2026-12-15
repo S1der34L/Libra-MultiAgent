@@ -56,7 +56,8 @@ export function prepareTask(ctx: TaskContext, request: Delegation, signal?: Abor
       call.source = host.source === "test" ? "test" : "followup";
     }
     // Do not count an internally assigned UUID as input when comparing duplicate deliveries.
-    call.version = fingerprint(JSON.stringify([host.taskId ?? host.sessionId, grant(ctx), host.peerModel, reworkOf, input]));
+    const model = host.peerEffort ? call.selection.requested : host.peerModel;
+    call.version = fingerprint(JSON.stringify([host.taskId ?? host.sessionId, grant(ctx), model, reworkOf, input]));
     const slot = journal.reserve(call, maxDispatches, shared);
     if (slot === "exhausted") throw new Error("Dispatch budget exhausted");
     if (slot !== "new") return { receipt: {
@@ -141,10 +142,10 @@ export function finishTask(ctx: TaskContext, job: Job, outcome: Outcome) {
       outcome.status === "rejected" ? "Worker startup refused" : "Worker execution failed";
   }
   return database(state, db => db.prepare(`UPDATE activity SET status=?, reason=?, delivery='pending',
-    completedAt=?, executionMs=?, totalTokens=?, model=?, verification=? WHERE dispatchId=?
+    completedAt=?, executionMs=?, totalTokens=?, model=?, verification=?, selection=? WHERE dispatchId=?
     AND version=? AND status='accepted'`)
     .run(status, reason, new Date().toISOString(), status === "unknown" ? null : outcome.elapsedMs,
-      outcome.totalTokens, outcome.model, verification, job.call.dispatchId, job.call.version).changes === 1);
+      outcome.totalTokens, outcome.model, verification, JSON.stringify(job.call.selection), job.call.dispatchId, job.call.version).changes === 1);
 }
 
 // Claim only the original session's current revision. A crash between sending and acknowledging

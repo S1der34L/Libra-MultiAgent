@@ -3,7 +3,11 @@ import { createInterface } from "node:readline";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { turnUsage, UnknownPeerState, type Channel, type Peer, type Reply, type Worker } from "../../packages/protocol/index.ts";
+import {
+  NotDispatched, turnUsage, UnknownPeerState, type Channel, type Execution, type ModelTrace,
+  type Peer, type Reply, type Worker,
+} from "../../packages/protocol/index.ts";
+import { antigravityChoice, modelArgs } from "./models.ts";
 
 const execute = promisify(execFile);
 function settings(cwd: string, channel?: Channel) {
@@ -25,30 +29,72 @@ function userTurn(content: string) {
   return JSON.stringify({ event: "user", message: { content } }) + "\n";
 }
 
-function finalReply(stdout: string, failure?: Error, structured = false) {
-  const last = stdout.trimEnd().split("\n").at(-1);
-  if (!last) throw failure ?? new UnknownPeerState("Antigravity connection closed without a result");
-  let event;
+interface StreamResult {
+  status: string;
+  response: string;
+  error?: string;
+  usage?: { total_tokens?: number };
+  model?: string;
+  effort?: string;
+  denied_actions?: unknown[];
+  structured_output?: unknown;
+}
+
+function parseEvent(line: string): {
+  event: string;
+  init?: Pick<StreamResult, "model" | "effort">;
+  step_update?: Parameters<typeof observeStep>[0];
+  result?: StreamResult;
+} {
   try {
-    event = JSON.parse(last);
+    return JSON.parse(line);
   } catch (cause) {
-    throw new UnknownPeerState("Invalid Antigravity result event", { cause });
+    throw new UnknownPeerState("Invalid Antigravity stream event", { cause });
   }
-  const result = event.result;
-  if (event.event !== "result" || !result || ["RUNNING", "WAITING"].includes(result.status)) {
+}
+
+export function observeStep(step: {
+  state?: string; step_type?: string; tool_info?: {
+    name: string; parameters?: { CommandLine?: string }; exit_code?: number;
+    output?: string; error?: { message?: string };
+  };
+}, execution: Execution) {
+  const tool = step.tool_info;
+  if (step.state !== "DONE" || step.step_type !== "tool" || !tool) return;
+  const error = tool.error?.message;
+  if (error && /permission denied|approval required|denied by policy/i.test(error)) {
+    execution.denied.push(error);
+  }
+  if (tool.name !== "run_command") return;
+  const command = tool.parameters?.CommandLine;
+  const exitCode = tool.exit_code ?? null;
+  if (command) execution.commands.push({
+    command, output: tool.output, error, exitCode,
+    status: tool.error || exitCode ? "failed" : exitCode === 0 ? "succeeded" : "unverified",
+  });
+}
+
+function finalReply(result: StreamResult | undefined, structured = false) {
+  if (!result || ["RUNNING", "WAITING"].includes(result.status)) {
     throw new UnknownPeerState("Missing final Antigravity result");
   }
   if (result.status !== "SUCCESS") throw new Error(result.error || `Antigravity: ${result.status}`);
   if (!result.response && result.denied_actions?.length) throw new Error("Antigravity denied the requested tool");
-  if (failure) throw failure;
   if (structured && !result.structured_output) throw new Error("Missing structured Antigravity delivery");
   return { text: structured ? JSON.stringify(result.structured_output) : result.response, totalTokens: result.usage?.total_tokens,
     ...(typeof result.model === "string" ? { model: result.model } : {}) };
 }
 
-// stream-json keeps a single native conversation open while the owner receives worker events.
-async function chat(file: string, args: string[], cwd: string, signal: AbortSignal, prompt: string, channel: Channel) {
-  const child = spawn(file, args, { cwd, signal, windowsHide: true, env: { ...process.env, LIBRA_RESPONDER: "1" } });
+async function chat(
+  file: string, args: string[], cwd: string, signal: AbortSignal, prompt: string,
+  selection?: ModelTrace, channel?: Channel, execution?: Execution,
+) {
+  const env: NodeJS.ProcessEnv = { ...process.env, LIBRA_RESPONDER: "1" };
+  for (const key of ["CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID", "CODEX_MCP_PARENT_BINDING", "CODEX_APP_TOOLS_PIPE_PATH"]) {
+    delete env[key];
+  }
+  const child = spawn(file, [...args, "--input-format=stream-json", "--output-format=stream-json"],
+    { cwd, signal, windowsHide: true, env });
   let failure: Error | undefined;
   let stderr = "";
   child.on("error", error => { failure = error; });
@@ -58,25 +104,49 @@ async function chat(file: string, args: string[], cwd: string, signal: AbortSign
   let reply: Reply | undefined;
   let previousTokens: number | undefined = 0;
   let done = false;
+  let started = false;
   const lines = createInterface({ input: child.stdout });
   try {
-    child.stdin.write(userTurn(prompt));
+    if (channel?.next) child.stdin.write(userTurn(prompt));
+    else child.stdin.end(userTurn(prompt));
     for await (const line of lines) {
       if (!line.trim()) continue;
-      const { event } = JSON.parse(line);
-      if (event === "init" && !signal.aborted) channel.onStart?.();
+      signal.throwIfAborted();
+      const { event, step_update, init, result } = parseEvent(line);
+      if (selection && (event === "init" || event === "result")) {
+        const reported = event === "init" ? init : result;
+        if (typeof reported?.model === "string") selection.confirmed.model = reported.model;
+        if (typeof reported?.effort === "string") selection.confirmed.effort = reported.effort;
+        const { launched, confirmed } = selection;
+        if ((launched?.model && confirmed.model && launched.model !== confirmed.model) ||
+            (launched?.effort && confirmed.effort && launched.effort !== confirmed.effort)) {
+          const reason = `Antigravity 确认的模型或强度和请求不符。请用 models 核对选项。${JSON.stringify(selection)}`;
+          throw event === "init" ? new UnknownPeerState(reason) : new Error(reason);
+        }
+      }
+      if (event === "init" && !started) {
+        started = true;
+        channel?.onStart?.();
+        execution?.onStart();
+      }
+      if (event === "step_update" && step_update && execution) observeStep(step_update, execution);
       if (event !== "result") continue;
-      reply = finalReply(line, undefined, !!channel.outputSchema);
-      const followup = await channel.next?.({ ...reply, totalTokens: turnUsage(reply.totalTokens, previousTokens) });
+      if (execution && result?.denied_actions?.length) {
+        for (const action of result.denied_actions) execution.denied.push(typeof action === "string" ? action : JSON.stringify(action));
+      }
+      reply = finalReply(result, !!channel?.outputSchema);
+      const followup = await channel?.next?.({ ...reply, totalTokens: turnUsage(reply.totalTokens, previousTokens) });
       previousTokens = reply.totalTokens;
       if (followup === undefined) {
         done = true;
-        child.stdin.end();
+        if (channel?.next) child.stdin.end();
       } else child.stdin.write(userTurn(followup));
     }
     const status = await exit;
     if (failure) throw failure;
+    if (!started && !reply && status && stderr.trim()) throw new NotDispatched(stderr.trim());
     if (!done || !reply || status !== 0) throw new UnknownPeerState(`Antigravity conversation closed. ${stderr}`);
+    if (execution && !started) throw new UnknownPeerState("Antigravity did not confirm startup");
     return reply;
   } finally {
     lines.close();
@@ -84,37 +154,42 @@ async function chat(file: string, args: string[], cwd: string, signal: AbortSign
   }
 }
 
+// Development inherits the authorized workspace, project settings, native tools
+// and approval policy. It never enters the isolated consultation path below.
+export function develop(cwd: string, execution: Execution): Peer {
+  return {
+    id: "antigravity",
+    async answer(prompt, signal, _tool, selection) {
+      const launch = await antigravityChoice(cwd, selection?.requested ?? {}, signal);
+      signal.throwIfAborted();
+      if (selection) selection.launched = launch;
+      return chat("agy", modelArgs(launch), cwd, signal, prompt, selection, undefined, execution);
+    },
+  };
+}
+
 export function antigravity(
   cwd: string, model?: string, [file, ...args]: [string, ...string[]] = ["agy"],
   channel?: Channel,
 ): Worker & Peer {
-  const common = [
-    ...args, "--mode=plan", "--sandbox", "--disable-slash-commands",
-    ...(model ? ["--model", model] : []),
-  ];
+  const common = [...args, "--mode=plan", "--sandbox", "--disable-slash-commands"];
   return {
     id: "antigravity",
-    async answer(prompt, signal) {
+    async answer(prompt, signal, _tool, selection) {
       signal.throwIfAborted();
-      // One stdin event, then EOF. No question in argv, history resume, or schema.
+      const launch = selection ? await antigravityChoice(cwd, selection.requested, signal) : { model };
+      signal.throwIfAborted();
       const flags = [
-        ...common, "--settings", settings(cwd, channel),
+        ...common, ...modelArgs(launch), "--settings", settings(cwd, channel),
         ...(channel?.outputSchema ? ["--json-schema", JSON.stringify(channel.outputSchema)] : []),
-        "--input-format=stream-json", "--output-format=stream-json",
       ];
-      if (channel) return chat(file, flags, cwd, signal, prompt, channel);
-      const proc = execute(file, flags, { cwd, signal, windowsHide: true, maxBuffer: 2 ** 20,
-        env: { ...process.env, LIBRA_RESPONDER: "1" } });
-      proc.child.stdin?.end(userTurn(prompt));
-      return proc.then(
-        ({ stdout }) => finalReply(stdout),
-        error => finalReply(error.stdout ?? "", error),
-      );
+      if (selection) selection.launched = launch;
+      return chat(file, flags, cwd, signal, prompt, selection, channel);
     },
     async run({ prompt, schema }) {
       // Fresh print session. Plan mode alone does not isolate a filesystem.
       const proc = execute(file, [
-        ...common, "--output-format=json", "--json-schema", JSON.stringify(schema), "--print-timeout=120s",
+        ...common, ...modelArgs({ model }), "--output-format=json", "--json-schema", JSON.stringify(schema), "--print-timeout=120s",
         "--print", prompt
       ], { cwd, windowsHide: true, timeout: 130_000, maxBuffer: 2 ** 20 });
       proc.child.stdin?.end();

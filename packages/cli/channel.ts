@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { antigravity } from "../../adapters/antigravity/index.ts";
 import { codex } from "../../adapters/codex/index.ts";
 import { toolsFor } from "../core/ask.ts";
-import { NotDispatched, type Channel, type Member, type Peer } from "../protocol/index.ts";
+import { modelTrace, NotDispatched, selectModel, type Channel, type Member, type Peer } from "../protocol/index.ts";
 import { serve, type Binding } from "./mcp.ts";
 import { isolated } from "./peers.ts";
 
@@ -18,7 +18,7 @@ export function managedPeer(
 ): Peer {
   return {
     id,
-    async answer(prompt, signal) {
+    async answer(prompt, signal, tool, selection) {
       return isolated(state, id, signal, async cwd => {
         // agy creates an empty mcp_config.json even for a new, unconfigured profile.
         const config = join(homedir(), ".gemini", "config");
@@ -41,9 +41,8 @@ export function managedPeer(
         listener.listen(pipe);
         await once(listener, "listening");
         try {
-          const model = binding.team[id].model;
-          const agent = id === "codex" ? codex(cwd, model, channel) : antigravity(cwd, model, ["agy"], channel);
-          return await agent.answer(prompt, signal);
+          const agent = id === "codex" ? codex(cwd, undefined, channel) : antigravity(cwd, undefined, ["agy"], channel);
+          return await agent.answer(prompt, signal, tool, selection ?? modelTrace(selectModel(binding.team[id], {})));
         } finally {
           for (const socket of sockets) socket.destroy();
           listener.close();

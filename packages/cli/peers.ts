@@ -5,8 +5,10 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { antigravity } from "../../adapters/antigravity/index.ts";
-import { codex } from "../../adapters/codex/index.ts";
+import { antigravityModels } from "../../adapters/antigravity/models.ts";
+import { codex, codexModels } from "../../adapters/codex/index.ts";
 import { NotDispatched, type Member, type Peer } from "../protocol/index.ts";
+import type { Team } from "./team.ts";
 
 const execute = promisify(execFile);
 
@@ -38,10 +40,17 @@ export async function isolated<T>(state: string, id: Member, signal: AbortSignal
   }
 }
 
-export function member(state: string, id: Member, offline: boolean, model?: string): Peer {
+export async function models(id: Member, team: Team, signal: AbortSignal) {
+  const { model, effort } = team[id];
+  const cwd = team[id].workspace ?? process.cwd();
+  const catalog = id === "codex" ? await codexModels(cwd, signal) : await antigravityModels(cwd, signal);
+  return { member: id, defaults: { model, effort }, ...catalog };
+}
+
+export function member(state: string, id: Member, offline: boolean): Peer {
   return {
     id,
-    async answer(prompt, signal, tool) {
+    async answer(prompt, signal, tool, selection) {
       if (offline) {
         const text = tool === "review"
           ? "请先区分相同文件副本和相似连拍。只有前者能用逐字节比较确认，范围会改变扫描和交互方案。"
@@ -49,7 +58,7 @@ export function member(state: string, id: Member, offline: boolean, model?: stri
         return { text: `[离线模拟 · ${id}] ${text}`, model: "offline" };
       }
       const adapter = id === "codex" ? codex : antigravity;
-      return isolated(state, id, signal, cwd => adapter(cwd, model).answer(prompt, signal));
+      return isolated(state, id, signal, cwd => adapter(cwd).answer(prompt, signal, tool, selection));
     },
   };
 }
