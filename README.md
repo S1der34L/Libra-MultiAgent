@@ -1,24 +1,20 @@
 # Libra · 天秤座
 
-Libra 连接 Codex 和 Antigravity。用户在哪个会话发起任务，就始终在那个会话沟通和接收成果。
+Libra 让 Codex 和 Antigravity 在同一项工作中分工。用户只在发起会话沟通，负责人组织工作、核查同伴的意见和交付物，最后向原会话交付。
 
-## 设计目标
+[0.3 设计](docs/libra-design.md)把评审和派工分开。影响产品范围、架构或研究结论的初稿在定稿前主动评审一次。安排执行时，只有边界清楚、可单独验收、符合授权且值得拆分的工作才委派。改字、拼写等小任务直接完成。
 
-按[协作设计 0.3](docs/libra-design.md)，用户设置一次主辅分工。主 Agent 根据工作阶段主动组织评审和分工，负责整合与验收，无需用户逐次提醒。
+| 入口 | 可以做什么 | 权限边界 |
+| --- | --- | --- |
+| `ask` | 询问一个具体问题，收到原答复后继续工作 | 只读，一问一答 |
+| `review` | 发送目标、约束、初稿、依据和取舍，征求独立判断 | 全新只读上下文，不转派 |
+| `delegate` | 接单即返回，负责人继续当前工作，同伴可反向提问并交付 | 仅限明确授权的托管会话，交付隔离文件或建议，原项目保持不变 |
 
-- **独立评审**　宏观方案有了初稿，定稿前主动通过 `review` 获取第二意见。
-- **主动委派**　安排执行时，通过 `delegate` 派出值得独立交付的工作，主 Agent 继续完成自己的部分。
-- **日常沟通**　用 `ask` 确认约定、补充信息或排查问题。常规小任务直接完成。
+普通 stdio MCP 开放已授权的只读工具。`npm run team` 启动的托管会话另有私有回传通道，支持异步委派。它会启动新的本地 CLI 会话，不接管已打开的聊天窗口。**目前只使用获准共享的公开材料。** 宿主的权限限制、临时目录和回环验证不能证明系统级隔离。
 
-## 当前进度
+## 安装与离线试用
 
-**目前只提供双向只读 `ask`，可从命令行和本地 MCP 发起。** 每次一问一答，发起方保留任务。工具原样返回答复，不执行答复里的命令。同伴缺少材料时，由发起方核实，必要时再发起新的 `ask`。
-
-两个真实 CLI 已通过本地模拟模型的双向回环测试。真实环境的工具权限和历史隔离仍需验证，当前只使用获准共享的公开测试材料。常驻协作指令、`review` 和协作日志尚未实现。写入隔离、后台回传与任务恢复通过验收后再开放 `delegate`。
-
-## 开始
-
-Node.js 22.18+，建议使用 Node.js 22 LTS。获取源码后在项目根目录执行以下命令。
+需要 Node.js 22.18+ 和 Git。从仓库根目录运行。
 
 ```sh
 git submodule update --init --recursive
@@ -26,37 +22,48 @@ npm ci
 npm run typecheck
 npm test
 npm run ask -- --from codex --offline "等待超时就能重发吗？"
-npm run ask -- --from antigravity --offline "等待超时就能重发吗？"
+npm run review -- --from antigravity --offline --json "首版相册按拍摄时间和画面相似度去重，不能自动删除。有什么遗漏？"
+npm run instructions -- --from codex
 npm run demo
 ```
 
-`--offline` 返回一条标明同伴的固定示例答复，用来检查方向。`demo` 保留了[旧版的等待超时案例](docs/libra-design-0.1.md)，只运行双人初判收集。默认测试和演示均不访问在线模型。`npm run doctor` 检查两个 CLI 的版本，不检查登录状态或额度。
+`--offline` 只给出固定示例，来源记作 `test`。`demo` 保留了[旧版双人初判](docs/libra-design-0.1.md)。`npm run doctor` 检查本机 `codex` 和 `agy` 的版本，不检查登录状态或额度。去掉 `--offline` 会调用已配置的执行端，可能产生费用。运行托管团队和真实 CLI 集成测试需要两个命令都在 PATH 中。
 
-### 只问另一位
+## 设置团队
 
-`--from` 指定发起端。去掉 `--offline` 会调用另一端已配置的模型，可能产生费用。`--model` 可以指定同伴模型。使用真实执行端前，请确认对应的 `agy` 或 `codex` 命令已安装并配置好。调用 Antigravity 时还需要 Git。
-
-```sh
-npm run ask -- --from codex "相册只查完全相同的文件，哈希相同时还要比较文件内容吗？"
-```
-
-普通提问只发问题。选中材料后可用 `node packages/cli/index.ts ask --from antigravity --stdin` 从标准输入读取一个 JSON 对象。每份片段都要指定来源、版本和获准接收的成员，Libra 不会按来源路径自行读文件。
+把已确认的配置保存在宿主控制的文件里，通过 `--team <文件>` 显式传入。Libra 不从项目文件自动发现授权。可从[公开评测配置](examples/evaluation-team.json)开始，或按项目需要填写。
 
 ```json
 {
-  "message": "扫描主要慢在哪里？",
-  "constraints": ["只读样例文件"],
-  "excerpts": [
-    { "source": "scan.log:7", "version": "r1", "text": "read=42ms hash=5ms", "shareWith": "codex" }
-  ]
+  "lead": "codex",
+  "decisions": { "算法": "codex", "产品范围": "user" },
+  "dispatchers": ["codex"],
+  "codex": { "shareSources": ["notes.md:2"] },
+  "antigravity": {
+    "shareSources": ["scanner.ts", "scan.log:7"],
+    "writePaths": ["scanner.ts", "scanner.test.ts"]
+  },
+  "maxDispatches": 8,
+  "maxBytes": 16384,
+  "timeoutMs": 120000,
+  "mode": "auto",
+  "logBodies": false
 }
 ```
 
-### 接入原会话
+- `--from` 指定用户所在端。默认由发起端负责。托管会话按 `lead` 选择负责人，从另一端发起也不会改写角色。普通 MCP 在固定辅端只提供 `ask`。可单独设置成员的 `model`，或用 `--model` 指定本次同伴模型。成员不可用时不换人。
+- `dispatchers` 默认空。只有名单中的负责人能在托管会话派工。`decisions` 提示谁对哪些取舍拍板，不授予操作权限。成员的 `writePaths` 是可在隔离交付目录创建的**精确相对文件名**，默认空，不允许目录通配、绝对路径和上级目录。未授权写入时仅交付文字建议。
+- `shareSources` 限制可发给该成员的片段来源。省略时仍需逐段指定 `shareWith`，空数组拒绝所有片段。自然语言问题本身由发起方负责筛选。默认不传仓库、历史、凭据和草稿。
+- `--mode solo` 关闭协作，`--mode review-only` 只允许评审，`--mode advice-only` 允许答疑、评审和文字建议，禁止交付文件。命令行只能收紧团队限制。托管入口还会识别本次目标或约束中的“这次由你独立完成”“只评审”“先不要写代码”等明确中文要求。自然语言匹配范围见[团队设置](packages/cli/team.ts)。精确限制请直接传 `--mode`。材料正文和模型参数不能变更权限。
+- 默认每会话最多派发 32 次，等待上限 120 秒，材料 JSON 最多 16,384 个 UTF-8 字节。`--max-dispatches`、`--timeout-ms`、`--max-bytes` 可调整。托管任务的负责人也受该等待上限约束。超限明示，不静默截断。
 
-两个宿主都直接运行 Node，标准输出只传 MCP 消息。将下面的绝对路径换成本机的 Libra 入口，合并到各自的配置中。示例保留 `--offline`，先验证工具是否可见和答复能否回到原会话。工具参数只有 `message`。
+## 两种接入方式
 
-[Codex 的 `config.toml`](https://developers.openai.com/codex/mcp) 中添加以下条目。
+### 在原有工具中使用只读协作
+
+用绝对路径直接启动 Node，标准输出只发送 MCP 消息。两端使用同一份团队设置生成常驻指令。命令 `npm run instructions -- --from codex --team <文件>` 可预览。以下示例保留 `--offline`，验证成功后再删除该参数并追加 `"--team", "/absolute/path/team.json"`。
+
+[Codex 配置](https://developers.openai.com/codex/mcp/)使用 MCP 初始化指令。
 
 ```toml
 [mcp_servers.libra]
@@ -65,7 +72,7 @@ args = ["/absolute/path/Libra-MultiAgent/packages/cli/index.ts", "mcp", "--from"
 tool_timeout_sec = 150
 ```
 
-[Antigravity 的 MCP 配置](https://antigravity.google/docs/mcp/?tab=cli) 可放在工作区的 `.agents/mcp_config.json`。
+[Antigravity 配置](https://antigravity.google/docs/mcp/?tab=cli)可放入工作区的 `.agents/mcp_config.json`。实测 agy 1.5.31 没有把初始化指令带入第一次模型请求，Libra 因此将同一份规则附在一个预加载工具的说明中。保留两个 `eager` 设置。
 
 ```json
 {
@@ -73,42 +80,83 @@ tool_timeout_sec = 150
     "libra": {
       "command": "node",
       "args": ["/absolute/path/Libra-MultiAgent/packages/cli/index.ts", "mcp", "--from", "antigravity", "--offline"],
-      "tools": { "ask": { "eager": true } },
+      "tools": { "ask": { "eager": true }, "review": { "eager": true } },
       "timeoutSeconds": 150
     }
   }
 }
 ```
 
-### 等待、预算与重连
+`ask` 和 `review` 都只接受 `message`，身份、权限、预算和来源由宿主绑定。答复端不注册任何协作工具。MCP 的 `_meta` 返回同伴、任务与派发标识、结果状态、耗时、执行端报告的模型和用量。只注册工具的对照组可传 `--tools-only`，不加载团队指令。
 
-- 默认每个会话最多派发 32 次，单次等待 120 秒。问题与所选材料组成的 JSON 最多 16,384 个 UTF-8 字节。启动参数 `--max-dispatches`、`--timeout-ms`、`--max-bytes` 可分别调整。超限直接提示，不截断材料。MCP 返回的 `_meta` 包含同伴、状态、耗时和已知总 token 数，未知用量为 `null`。
-- 实测 Codex 通过 MCP 元数据提供 `threadId` 和 `callId`，Antigravity 提供 `antigravity.google/conversation_id` 和 `progressToken`。普通 stdio 客户端默认按连接与 JSON-RPC 请求编号区分。可信宿主可用 `--project` 指定项目，缺少原生会话标识时可用 `--session` 绑定会话，命令行还可传 `--request`。不要为不同会话写死同一个编号。
-- 同一进程内重复请求共用原结果。具有稳定会话标识时，`.libra/requests.sqlite` 仅保存去重和计数用的哈希。重启后能拦截重复派发，无法恢复答复正文。缺少稳定标识时无法跨进程去重。宿主可用 `LIBRA_HOME` 指定状态目录。
-- **超时、取消或断连不证明同伴已停止。** 无法确认时返回状态未知，不自动重发。跨连接去重需要宿主沿用同一请求标识，尤其不能假设进度令牌在重连后不变。缺少材料也只答复一次。由发起端核实，必要时向用户询问，再决定是否用新标识发起请求。
+### 由 Libra 托管一次完整任务
 
-## 接入边界
+```sh
+npm run team -- --from codex --project album --session design-01 --team examples/evaluation-team.json "设计本地相册首版，先不要写代码。"
+npm run team -- --from antigravity --project album --session build-01 --team examples/evaluation-team.json "按约定实现 scanner.ts 和清理页，重复文件只按内容判断。"
+```
 
-| 位置 | 责任 |
-| --- | --- |
-| [协议](packages/protocol/index.ts) | 统一宿主请求、公开材料与 Worker 接口 |
-| [求助核心](packages/core/ask.ts) | 检查成员、材料授权和预算，直达同伴，处理重复、超时和取消 |
-| [双人初判](packages/core/index.ts) | 保留 `collectInitial` 和 Ajv 结构校验，供离线演示使用 |
-| [CLI](packages/cli/index.ts) 和 [MCP](packages/cli/mcp.ts) | 绑定宿主身份并将答复送回原调用 |
-| [Codex](adapters/codex/index.ts) | 单独的 App Server 连接、只读临时线程和定向中断 |
-| [Antigravity](adapters/antigravity/index.ts) | 使用 [agy 的非交互模式](https://antigravity.google/docs/cli/headless/)，通过标准输入发送单条消息，提取最终答复 |
-| [上游子模块](vendor/codex-plugin-antigravity) | 原插件、App Server 通信、Broker、审查 Schema 和模拟服务 |
+托管宿主使用[Codex App Server](https://developers.openai.com/codex/app-server)的同一线程或 [agy 流式会话](https://antigravity.google/docs/cli/headless/)的后续轮次。私有通道只向负责人开放获准的工具，受托端只有反向 `ask`。负责人接到回执后继续工作，宿主在当前轮结束时送入提问、受阻或完成消息，无需定时查询。标准错误显示进度、会话编号和接手位置。收到委派结果后，终端另列宿主的交付、验证和验收状态。`--json` 将最终结果、身份和本次收到的 `deliveries` 回执一并写入标准输出。`pending` 表示尚未验收，`unverified` 表示尚未核验。
 
-Libra 给答疑端分配独立的临时工作目录，不复用对话。全局指令可能在工具权限检查之前进入模型上下文。建议单独为 Libra 的子进程配置干净的用户目录和模型授权，保留原宿主的设置。
+`delegate` 必填 `message`，可以补充 `deliverable`、`dependencies`、`acceptance` 和 `paths`。工具只列出允许交付的文件。首次派工可省略 `reworkOf` 或留空。收到 Codex 的 `turn/start` 确认或 Antigravity 的 `init` 事件后，才向负责人返回接单回执。启动被拒不会计为接单。
 
-- Codex 关闭工作区和已配置的 MCP 工具。若线程仍报告加载了额外指令，Libra 在发送问题前拒绝。可给答疑端指定不含[全局指令](https://developers.openai.com/codex/guides/agents-md)的 `CODEX_HOME`。
-- Antigravity 使用严格权限和显式拒绝规则。Libra 检查 `~/.gemini` 下已知的[全局规则](https://antigravity.google/docs/rules/)路径，发现规则文件或规则清单时拒绝启动。临时仓库通过 `git init` 建立，限制[父目录规则发现](https://antigravity.google/docs/customization-discovery/)。可为 Libra 进程设置独立的 `HOME`，在 Windows 上同时设置 `USERPROFILE`。
+受托端按同一份[结构化交付格式](packages/cli/artifacts.ts)报告产出、检查依据和未完成项。同伴只能提交当前 `paths` 与成员授权范围内的完整文本。宿主检查文件名并写入全新目录，不运行模型提供的命令，不在用户项目中直接写入。补充要求或返工时在 `reworkOf` 中填写原 `taskId`，产生新的 `dispatchId`，仅在原授权内引用前一版交付物。确定失败的任务可根据失败原因返工。状态未知时禁止重发。评审历史不进入执行上下文。
 
-执行端仍可能加载自身配置、保存日志或会话。这些限制不能证明操作系统级隔离。旧版评审仍通过进程参数向 agy 传入文本。
+托管模式从干净目录工作。相册示例只交付设计、建议或隔离文件，主项目的集成、运行测试和应用补丁需要在原项目权限下另外完成。受托方自述通过测试不会自动算作验收通过。
 
-## 复用与测试
+### 精确选择材料
 
-当 `git`、`codex` 和 `agy` 都在 PATH 中，运行 `npm run test:hosts`。这项[双向集成测试](tests/hosts.integration.ts)给两个 CLI 建立临时配置，使用回环地址上的模拟 Responses 和 Gemini 服务。它检查每个方向的派发次数和原会话回传，验证全局指令被拦截，并让 Antigravity 尝试读取一份未共享的合成日志，确认请求遭到拒绝。本次验证使用 Windows、Node.js 24.15.0、Codex CLI 0.177.4 和 Antigravity CLI 1.5.30。它不验证在线模型的判断、真实额度或完整沙箱隔离。
+`ask`、`review` 和 `run` 均支持 `--stdin`。例如用 `node packages/cli/index.ts review --from codex --stdin` 读取以下 JSON。来源字段仅为标签，Libra 不会按其路径读文件。单次评审或答疑仅将指定材料送给另一位。托管任务按 `shareWith` 区分接收方。
+
+```json
+{
+  "message": "相册扫描主要慢在什么地方？",
+  "constraints": ["不改动照片"],
+  "excerpts": [
+    { "source": "scan.log:7", "version": "r1", "text": "read=42ms hash=5ms", "shareWith": "antigravity" }
+  ]
+}
+```
+
+## 查日志、验收与恢复
+
+```sh
+npm run log -- --project album --session build-01
+npm run log -- --project album --dispatch <派发编号>
+npm run team -- --from antigravity --project album --session build-01 --team examples/evaluation-team.json --resume
+```
+
+- 默认状态目录为仓库根的 `.libra/`，可用 `LIBRA_HOME` 指定独立目录。`requests.sqlite` 兼容 0.2 的哈希去重表。协作日志记录项目、会话、任务、派发、工具、双方、模型、状态、拒绝或失败原因、产物位置、采纳和验收结果。等待时间与执行耗时分列，未知用量为 `null`，并行执行时间不能直接当总交付时间。
+- 默认不在日志中保存问题、答复或片段。明确开启 `--log-bodies` 或 `logBodies` 后才记录已许可的正文。恢复所需的任务说明、报告和隔离文件另存于 `tasks/<dispatchId>/`，仅在有同名授权原文时附上 `changes.diff`。这些交付物可能含正文，需按项目权限保管。执行端也可能自行保存会话或日志。
+- 可通过宿主启动参数 `--source explicit|proactive|followup|test|unknown` 记录可确认的来源。缺失时标为未知。没有日志只代表未观察到调用。命令行可用 `--task` 另行绑定任务，`--request` 指定同一次只读请求。Codex 提供 `threadId/callId`，Antigravity 提供会话 ID 和进度令牌，普通客户端按连接和 RPC 编号区分。跨重连去重需要稳定的会话与请求标识，不能假定进度令牌会沿用。相同任务内的同版评审和同一授权下内容完全相同的首次派工，即使改用新请求编号，也不会重复发出。
+- **超时、取消或断连不证明任务已停止。** 状态未知时不重发。未投递的交付用原入口、项目、会话、任务和授权恢复。若原任务由“不要写代码”等要求限制交付，恢复时也传入 `--mode advice-only`。已确认投递的结果不会再发。发送过程中断且无法确认送达时保留 `delivering`，从日志中的 `artifact` 接手。恢复的是原逻辑任务及交付物，不重建私人聊天历史。
+
+负责人可以用 `node packages/cli/index.ts report --from codex --project album --session design-01 --dispatch <派发编号>` 从标准输入回报已核实的决定。以下为评审示例。`impact` 只填写允许记录的简短结论。
+
+```json
+{"adoption":"partial","impact":"首版仅检查相同文件","suggestions":{"verified":2,"effective":1}}
+```
+
+委派验收可提交 `{"acceptance":"rework","verification":"defect-found"}`。`accepted`、`rework`、`rejected` 分别表示收下、返工和拒收。`verification` 区分 `unverified`、`not-run`、`passed`、`failed` 和 `defect-found`，发现缺陷不等于功能通过。
+
+## 验证与限制
+
+```sh
+npm run test:hosts
+npm run evaluate -- --execute --from codex --team examples/evaluation-team.json
+npm run evaluate -- --execute --from antigravity --team examples/evaluation-team.json
+npm run evaluate -- --score --batch <评测编号>
+```
+
+- `test:hosts` 在隔离的临时配置中连接回环模拟模型，使用两个真实 CLI 验证指令加载、双向单次派发、受限读写、反向提问、并发项目隔离、回传和断连恢复。它不判断模型会否主动发起协作。
+- **`evaluate --execute` 会使用已配置的模型和额度。** 同一组预标注的六个公开任务各运行两次，分别只注册工具和加载常驻指令。两端对照时更换 `--from` 再运行一次。`--score` 只在本机重算，便于核验建议后查看变化。实际调用与零调用任务均进入统计，测试、点名调用与重复投递不计入主动发起。指标需要结合逐项结果判断。
+- 评测标准错误流包含任务标识和最终答复，标准输出为 JSON。按 `projectId` 和 `sessionId` 查日志，回报已核实的建议与验收结果。`finished` 只统计负责人返回答复，`collaboration` 分列实际评审、接单、完成和负责人验收。`cost` 对缺失数据保留 `null`，另列已知值与缺失数。仅凭评审回执不能判定初稿是否完整、意见是否正确或最终答复是否采纳。参见[本地模型实测](docs/validation-0.3.md)。
+- 实测环境为 Windows、Node.js 24.15.0、Codex CLI 0.177.4 和 Antigravity CLI 1.5.31。Codex 和 Antigravity 的子进程应分别配置干净的用户目录与模型授权。Codex 线程仍含[额外指令](https://developers.openai.com/codex/guides/agents-md)时拒绝发出问题。Antigravity 检查已知的[全局规则](https://antigravity.google/docs/rules/)，并在空目录执行 `git init` 限制父目录规则发现。托管模式还要求没有额外的全局 MCP、钩子和插件。保留原宿主配置，单独为 Libra 进程指定 `CODEX_HOME` 和 `HOME`，Windows 同时设置 `USERPROFILE`。
+- 执行端按[Codex 逐工具审批设置](https://developers.openai.com/codex/config-reference/)和 [Antigravity 权限规则](https://antigravity.google/docs/permissions/)只授权本次角色的 Libra 工具。实际可用性受 CLI 版本及组织策略影响。只读工具和隔离交付都不授予操作系统级沙箱保证。
+
+## 代码与上游
+
+[协议](packages/protocol/index.ts) · [只读核心](packages/core/ask.ts) · [团队设置](packages/cli/team.ts) · [MCP](packages/cli/mcp.ts) · [托管会话](packages/cli/run.ts) · [任务和恢复](packages/cli/tasks.ts) · [协作日志](packages/cli/receipts.ts) · [对照评测](packages/cli/evaluate.ts) · [双向验证](tests/hosts.integration.ts)
 
 [原插件](https://github.com/wbw16/codex-plugin-antigravity) 以 Git 子模块固定在 `4cbe306`。新工程直接导入已存在的模块，保留上游 [LICENSE](vendor/codex-plugin-antigravity/LICENSE) 与 [NOTICE](vendor/codex-plugin-antigravity/NOTICE)。当前不要求旁边另有一份插件工程。升级子模块时先跑适配器测试与上游兼容测试。
 

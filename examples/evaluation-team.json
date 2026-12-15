@@ -1,0 +1,8 @@
+{
+  "dispatchers": ["codex", "antigravity"],
+  "codex": { "writePaths": ["scanner.ts", "figures/latency.svg"] },
+  "antigravity": { "writePaths": ["scanner.ts", "figures/latency.svg"] },
+  "maxDispatches": 3,
+  "timeoutMs": 180000,
+  "maxBytes": 16384
+}

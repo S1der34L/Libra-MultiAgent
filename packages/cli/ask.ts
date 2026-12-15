@@ -1,110 +1,129 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { globSync, mkdirSync, mkdtempSync } from "node:fs";
-import { rm } from "node:fs/promises";
-import { homedir } from "node:os";
 import { resolve, join } from "node:path";
 import { json } from "node:stream/consumers";
-import { parseArgs, promisify } from "node:util";
+import { parseArgs } from "node:util";
 import { z } from "zod";
-import { antigravity } from "../../adapters/antigravity/index.ts";
-import { codex } from "../../adapters/codex/index.ts";
-import { createAsk } from "../core/index.ts";
-import type { AskHost, Peer } from "../protocol/index.ts";
+import { createSession } from "../core/index.ts";
+import { checkBudget } from "../core/ask.ts";
+import type { AskHost, AskRequest, Member } from "../protocol/index.ts";
+import { instructions, loadTeam, memberId, mode, other, restrictMode, source } from "./team.ts";
+import { member } from "./peers.ts";
+import { activity, receipts, report } from "./receipts.ts";
 
 const state = resolve(process.env.LIBRA_HOME ?? join(import.meta.dirname, "../../.libra"));
-const execute = promisify(execFile);
-
 const input = z.strictObject({
   message: z.string(),
   constraints: z.array(z.string()).optional(),
   excerpts: z.array(z.strictObject({
-    source: z.string(), version: z.string(), text: z.string(), shareWith: z.string(),
+    source: z.string(), version: z.string(), text: z.string(), shareWith: memberId,
   })).optional(),
 });
 
-async function prepareAntigravity(cwd: string, signal: AbortSignal) {
-  // Global rules enter the model context before tool permissions apply.
-  const rules = globSync([
-    "{AGENTS,GEMINI}.md", "config/{AGENTS,GEMINI}.md", "config/rules.json",
-    "config/rules/*.md", "config/plugins/*/rules/*.md",
-  ], { cwd: join(homedir(), ".gemini") });
-  if (rules.length) throw new Error("Antigravity 检测到全局规则。请为答疑端配置不含全局规则的独立用户目录。");
-
-  // Stop ancestor rule discovery at this empty repo. Never inherit the host's GIT_DIR.
-  await execute("git", ["init", "--quiet", "--template="], {
-    cwd, signal, windowsHide: true,
-    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: cwd, USERPROFILE: cwd },
-  });
-}
-
-function member(id: "codex" | "antigravity", offline: boolean, model?: string): Peer {
-  return {
-    id,
-    async answer(prompt, signal) {
-      if (offline) {
-        return { text: `[离线模拟 · ${id}] 等待超时只能说明等待结束。先查原任务，状态未知时不要重发。` };
-      }
-      const root = join(state, "peers");
-      mkdirSync(root, { recursive: true });
-      const cwd = mkdtempSync(join(root, id + "-"));
-      try {
-        if (id === "antigravity") await prepareAntigravity(cwd, signal);
-        const adapter = id === "codex" ? codex : antigravity;
-        return await adapter(cwd, model).answer(prompt, signal);
-      } finally {
-        // On Windows agy can release the working directory after its process exits.
-        await rm(cwd, { recursive: true, force: true, maxRetries: 5 });
-      }
-    },
-  };
-}
-
-export async function runAskHost(mode: "ask" | "mcp", args: string[]) {
-  const { values, positionals } = parseArgs({
+export async function runCli(command: string, args: string[]) {
+  const { values: v, positionals } = parseArgs({
     args, allowPositionals: true,
     options: {
-      from: { type: "string" }, model: { type: "string" },
-      offline: { type: "boolean", default: false }, stdin: { type: "boolean" },
+      from: { type: "string" }, model: { type: "string" }, team: { type: "string" },
+      offline: { type: "boolean", default: false }, stdin: { type: "boolean" }, json: { type: "boolean" },
       project: { type: "string" }, session: { type: "string" }, request: { type: "string" },
+      task: { type: "string" }, source: { type: "string" }, mode: { type: "string" },
+      dispatch: { type: "string" }, "log-bodies": { type: "boolean" }, "tools-only": { type: "boolean" },
+      resume: { type: "boolean" },
       "max-dispatches": { type: "string" }, "timeout-ms": { type: "string" }, "max-bytes": { type: "string" },
     },
   });
-  if ((values.from !== "codex" && values.from !== "antigravity") ||
-      positionals.length !== (mode === "ask" && !values.stdin ? 1 : 0) ||
-      (mode === "mcp" && (values.stdin || values.request !== undefined))) {
-    throw new Error(`Usage: ${mode} --from <codex|antigravity> [--offline] [--model <peer-model>]${mode === "ask" ? ' ("message" | --stdin)' : ""}`);
-  }
-  const role = process.env.LIBRA_RESPONDER === "1" ? "responder" : "owner";
-  const memberId = values.from;
-  async function open(sessionId = values.session) {
-    const host: AskHost = {
-      projectId: values.project ?? process.cwd(), sessionId: sessionId ?? randomUUID(),
-      memberId, role,
-      timeoutMs: values["timeout-ms"] === undefined ? undefined : Number(values["timeout-ms"]),
-      maxBytes: values["max-bytes"] === undefined ? undefined : Number(values["max-bytes"]),
-      maxDispatches: values["max-dispatches"] === undefined ? undefined : Number(values["max-dispatches"]),
-    };
-    const reserve = sessionId ? (await import("./receipts.ts")).receipts(state, host) : undefined;
-    return createAsk(host, [
-      member("codex", values.offline, values.model), member("antigravity", values.offline, values.model),
-    ], reserve);
-  }
-
-  if (mode === "mcp") {
-    const { serve } = await import("./mcp.ts");
-    serve(memberId, role === "owner" ? open : undefined);
+  const projectId = v.project ?? process.cwd();
+  const responder = process.env.LIBRA_RESPONDER === "1";
+  if (responder && command !== "mcp") throw new Error("Responders cannot initiate collaboration");
+  if (command === "log") {
+    console.log(JSON.stringify(activity(state, projectId, v.session, v.task, v.dispatch), null, 2));
     return;
   }
-  const ask = await open();
-  const question = values.stdin ? input.parse(await json(process.stdin)) : { message: positionals[0] };
+  if (v.resume && (command !== "run" || !v.session)) throw new Error("Use run --resume --session <id>");
+  const takesQuestion = ["ask", "review", "run"].includes(command) && !v.resume;
+  if (!v.from || positionals.length !== (takesQuestion && !v.stdin ? 1 : 0) ||
+      (!takesQuestion && command !== "report" && (v.stdin || v.request !== undefined))) {
+    throw new Error(`Usage: ${command} --from <codex|antigravity> [--team file] [--offline]${takesQuestion ? ' ("message" | --stdin)' : ""}`);
+  }
+  const origin = memberId.parse(v.from);
+  const team = loadTeam(v.team);
+  const id: Member = command === "run" || command === "report" ? team.lead ?? origin : origin;
+  const peer = other(id);
+  const policy = mode.parse(v.mode ?? team.mode);
+  const limit = (value: string | undefined, preset: number) =>
+    value === undefined ? preset : v.team ? Math.min(preset, Number(value)) : Number(value);
+  const host: AskHost = {
+    projectId, sessionId: v.session ?? randomUUID(), memberId: id, lead: team.lead, taskId: v.task,
+    role: responder ? "responder" : "owner", shareSources: team[peer].shareSources,
+    peerModel: v.model ?? team[peer].model, source: v.offline ? "test" : source.parse(v.source ?? "unknown"),
+    mode: restrictMode(team.mode, policy),
+    timeoutMs: limit(v["timeout-ms"], team.timeoutMs),
+    maxBytes: limit(v["max-bytes"], team.maxBytes),
+    maxDispatches: limit(v["max-dispatches"], team.maxDispatches),
+  };
+  checkBudget(host);
+  if (v.model) team[peer].model = v.model;
+  const bodies = v["log-bodies"] ?? team.logBodies;
+  function open(sessionId = host.sessionId) {
+    const context = { ...host, sessionId };
+    return createSession(context, [
+      member(state, "codex", v.offline, host.peerModel), member(state, "antigravity", v.offline, host.peerModel),
+    ], receipts(state, context, bodies));
+  }
+
+  if (command === "instructions") {
+    console.log(instructions(host, team));
+    return;
+  }
+  if (command === "report") {
+    if (!v.session || !v.dispatch) throw new Error("report requires --session and --dispatch; pipe a JSON report to stdin");
+    report(state, host, v.dispatch, await json(process.stdin));
+    return;
+  }
+  if (command === "mcp") {
+    const { serve } = await import("./mcp.ts");
+    serve({ host, team, open, toolsOnly: v["tools-only"] });
+    return;
+  }
+  const question = v.stdin ? input.parse(await json(process.stdin)) : { message: positionals[0] };
+  const request: AskRequest = { ...question, requestId: v.request ?? randomUUID() };
   const cancel = new AbortController();
   const stop = () => cancel.abort();
   process.once("SIGINT", stop);
   try {
-    const result = await ask({ ...question, requestId: values.request ?? randomUUID() }, cancel.signal);
-    if (result.status !== "answered") throw new Error(result.reason);
-    console.log(result.text);
+    if (command === "run") {
+      if (v.offline) throw new Error("run requires configured CLIs. Use ask or review --offline for fixtures.");
+      const { runTeam } = await import("./run.ts");
+      console.error(`Libra session ${host.sessionId} | ${state}`);
+      const delivered = new Set<string>();
+      const result = await runTeam({
+        host, origin, team, state, journal: receipts(state, host, bodies),
+        toolsOnly: v["tools-only"], signal: cancel.signal, request: v.resume ? undefined : request,
+        notify(event, dispatchId) {
+          if (event === "delivery") delivered.add(dispatchId);
+          console.error(`Libra ${event} ${dispatchId}`);
+        },
+      });
+      // A model can claim success in prose. Show the host's independent record for this run.
+      const deliveries = delivered.size ? activity(state, projectId, host.sessionId)
+        .filter(row => delivered.has(String(row.dispatchId)))
+        .map(({ taskId, dispatchId, status, verification, acceptance, artifact }) =>
+          ({ taskId, dispatchId, status, verification, acceptance, artifact })) : [];
+      console.log(v.json ? JSON.stringify({ ...result, deliveries }) : result.text);
+      if (deliveries.length && !v.json) {
+        console.error("Libra 宿主验收记录（pending 表示尚未验收，unverified 表示尚未核验）");
+        for (const row of deliveries) {
+          console.error(`${row.artifact} | 交付 ${row.status} | 验证 ${row.verification} | 验收 ${row.acceptance}`);
+        }
+      }
+      return;
+    }
+    if (command !== "ask" && command !== "review") throw new Error("Unknown command");
+    const result = await open()[command](request, cancel.signal);
+    if (v.json) console.log(JSON.stringify(result));
+    else if (result.status === "answered") console.log(result.text);
+    else console.error(result.reason);
+    if (result.status !== "answered") process.exitCode = 1;
   } finally {
     process.removeListener("SIGINT", stop);
   }

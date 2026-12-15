@@ -32,15 +32,17 @@ async function connect(t: TestContext, env: NodeJS.ProcessEnv, ...args: string[]
   });
   assert.equal(init.result.serverInfo.name, "libra");
   send({ method: "notifications/initialized" });
-  return rpc;
+  return Object.assign(rpc, { instructions: init.result.instructions as string | undefined });
 }
 
-test("stdio exposes only ask(message), protects host fields and dispatches one Codex turn", async t => {
+test("stdio registers read-only tools, protects host fields and dispatches one Codex turn", async t => {
   const dir = workspace(t);
   const env = fakeEnvironment(dir);
   const rpc = await connect(t, env, "--from", "antigravity", "--max-dispatches", "1");
   const list = await rpc(2, "tools/list", {});
-  assert.deepEqual(list.result.tools.map((tool: { name: string }) => tool.name), ["ask"]);
+  assert.deepEqual(list.result.tools.map((tool: { name: string }) => tool.name), ["ask", "review"]);
+  assert.match(rpc.instructions!, /定稿.*主动调用 Libra review/);
+  assert.doesNotMatch(rpc.instructions!, /delegate/);
   const { inputSchema } = list.result.tools[0];
   assert.deepEqual(inputSchema.required, ["message"]);
   assert.deepEqual(Object.keys(inputSchema.properties), ["message"]);
@@ -55,7 +57,7 @@ test("stdio exposes only ask(message), protects host fields and dispatches one C
   assert.equal(first.result._meta.peer, "codex");
   const repeat = await rpc(4, "tools/call", ask);
   assert.deepEqual(repeat, first);
-  const again = await rpc(5, "tools/call", ask);
+  const again = await rpc(5, "tools/call", { ...ask, name: "review" });
   assert.equal(again.result.isError, true);
   assert.match(again.result.content[0].text, /budget exhausted/);
   const log = readFileSync(env.FAKE_LOG!, "utf8").trim().split("\n").map(l => JSON.parse(l));
@@ -109,4 +111,43 @@ test("two stdio processes claiming the same delivery start only one external tur
   assert.deepEqual(replies.map(r => r.result._meta.status).sort(), ["answered", "unknown"]);
   const log = readFileSync(env.FAKE_LOG!, "utf8").trim().split("\n").map(line => JSON.parse(line));
   assert.equal(log.filter(item => item.method === "turn/start").length, 1);
+});
+
+test("review-only and independent tasks narrow both discovery and execution, including the control group", async t => {
+  const env = fakeEnvironment(workspace(t));
+  const review = await connect(t, env, "--from", "codex", "--offline", "--mode", "review-only");
+  const tools = await review(2, "tools/list", {});
+  assert.deepEqual(tools.result.tools.map((item: { name: string }) => item.name), ["review"]);
+  assert.doesNotMatch(review.instructions!, /用 ask|delegate/);
+  const args = { message: "检查相册初稿" };
+  const result = await review(3, "tools/call", { name: "review", arguments: args });
+  assert.match(result.result.content[0].text, /相似连拍/);
+  assert.equal(result.result._meta.status, "answered");
+  assert.ok(result.result._meta.dispatchId);
+  const denied = await review(4, "tools/call", { name: "ask", arguments: args });
+  assert.ok(denied.error || denied.result.isError);
+  const solo = await connect(t, env, "--from", "codex", "--offline", "--mode", "solo");
+  const empty = await solo(2, "tools/list", {});
+  assert.ok(empty.error || !empty.result.tools.length);
+  const baseline = await connect(t, env, "--from", "codex", "--offline", "--tools-only");
+  assert.equal(baseline.instructions, undefined);
+  assert.equal((await baseline(2, "tools/list", {})).result.tools.length, 2);
+});
+
+test("Antigravity review uses one independent Codex turn with no owner instructions and a stable receipt", async t => {
+  const env = fakeEnvironment(workspace(t));
+  const rpc = await connect(t, env, "--from", "antigravity", "--model", "reviewer");
+  const req = { name: "review", arguments: { message: "初稿按画面相似度去重" },
+    _meta: { "antigravity.google/conversation_id": "agy-A", progressToken: "call-A" } };
+  const review = await rpc(2, "tools/call", req);
+  assert.equal(review.result._meta.model, "reviewer");
+  assert.deepEqual((await rpc(3, "tools/call", req)).result, review.result);
+  const turns = readFileSync(env.FAKE_LOG!, "utf8").trim().split("\n").map(l => JSON.parse(l))
+    .filter(e => e.method === "turn/start");
+  assert.equal(turns.length, 1);
+  const prompt = turns[0].params.input[0].text;
+  assert.match(prompt, /独立的只读评审者/);
+  assert.match(prompt, /依据.*替代方案/);
+  assert.match(prompt, /初稿按画面相似度去重/);
+  assert.doesNotMatch(prompt, /Libra 团队|call-A|agy-A|你负责规划/);
 });
